@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Minimal client for the aMule REST API (amuleapi /api/v1).
+
+Usage:
+  amule-cli status
+  amule-cli search "text" [--type global|local|kad|all] [--file-type video|audio|...]
+                    [--ext mkv] [--min-size 700M] [--max-size 5G] [--min-sources 2]
+                    [--wait 20] [--limit 30]
+  amule-cli results ID [--limit 50] [--sort sources|size|name]
+  amule-cli searches
+  amule-cli stop ID | amule-cli forget ID
+  amule-cli download HASH [HASH...]           (hash of a search result)   
+  amule-cli link "ed2k://|file|...|/"         (add an ed2k/magnet link)  
+  amule-cli downloads [--all]
+  amule-cli pause HASH | resume HASH
+  amule-cli raw GET|POST|PATCH|DELETE path [json]
+
+Configuration: AMULE_URL (default http://localhost:4711) and AMULE_PASSWORD,
+read in this order of precedence from:
+  1. environment variables;
+  2. the .env file at the repo root (when bin/amule-cli is run from the repo
+     or through a symlink to it);
+  3. ~/.config/amule-cli/.env
+The session cookie is stored in ~/.config/amule-cli/cookie so that it does not
+log in again on every call.
+"""
+import argparse, http.cookiejar, json, os, sys, time, urllib.error, urllib.request
+
+CFG = os.path.expanduser("~/.config/amule-cli")
+
+
+ENV_FILES = [
+    os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), ".env"),
+    os.path.join(CFG, ".env"),
+]
+
+
+def load_env():
+    """Minimal .env reader (KEY=value, # comments, optional quotes).
+    Never overrides variables already set (first file wins); empty values are ignored."""
+    for path in ENV_FILES:
+        if not os.path.isfile(path): continue
+        with open(path) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line: continue
+                k, v = line.split("=", 1)
+                k = k.strip().removeprefix("export ").strip(); v = v.strip()
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"": v = v[1:-1]
+                if v: os.environ.setdefault(k, v)
+
+
+load_env()
+BASE = os.environ.get("AMULE_URL", "http://localhost:4711").rstrip("/") + "/api/v1/"
+COOKIES = os.path.join(CFG, "cookie")
+
+jar = http.cookiejar.MozillaCookieJar(COOKIES)
+if os.path.exists(COOKIES):
+    try: jar.load(ignore_discard=True, ignore_expires=True)
+    except Exception: pass
+opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+
+
+class ApiError(Exception):
+    def __init__(self, status, payload):
+        self.status, self.payload = status, payload
+        super().__init__(f"HTTP {status}: {json.dumps(payload, ensure_ascii=False)}")
+
+
+def _req(method, path, body=None):
+    data = None if body is None else json.dumps(body).encode()
+    r = urllib.request.Request(BASE + path.lstrip("/"), data=data, method=method)
+    if data is not None: r.add_header("Content-Type", "application/json")
+    try:
+        with opener.open(r, timeout=30) as resp:
+            txt = resp.read().decode() or "{}"
+            return json.loads(txt)
+    except urllib.error.HTTPError as e:
+        txt = e.read().decode()
+        try: payload = json.loads(txt)
+        except Exception: payload = txt
+        raise ApiError(e.code, payload)
+
+
+def login():
+    pw = os.environ.get("AMULE_PASSWORD")
+    if not pw:
+        sys.exit("AMULE_PASSWORD is not set: define it in .env (see .env.example) or in the environment.")
+    _req("POST", "auth/login", {"password": pw})
+    os.umask(0o077)
+    os.makedirs(CFG, exist_ok=True)
+    jar.save(ignore_discard=True, ignore_expires=True)
+
+
+def call(method, path, body=None):
+    """Retry once after a 401 (the server bans the IP after 30 x 401 per minute)."""
+    try:
+        return _req(method, path, body)
+    except ApiError as e:
+        if e.status != 401: raise
+        login()
+        return _req(method, path, body)
+
+
+def size_arg(s):
+    if s is None: return None
+    s = s.strip().upper()
+    mult = {"K": 1024, "M": 1024**2, "G": 1024**3, "T": 1024**4}
+    if s[-1:] == "B": s = s[:-1]
+    if s[-1:] in mult: return int(float(s[:-1]) * mult[s[-1]])
+    return int(s)
+
+
+def hsize(n):
+    n = float(n or 0)
+    for u in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if n < 1024 or u == "TiB": return f"{n:.1f} {u}" if u != "B" else f"{int(n)} B"
+        n /= 1024
+
+
+def pick(d, *keys, default=""):
+    for k in keys:
+        if k in d and d[k] is not None: return d[k]
+    return default
+
+
+def print_results(rows, limit, sort):
+    key = {"sources": lambda r: (-(r.get("sources") or {}).get("complete", 0), -(r.get("sources") or {}).get("total", 0)),
+           "size": lambda r: -int(r.get("size_bytes") or 0),
+           "name": lambda r: str(r.get("name", "")).lower()}[sort]
+    rows = sorted(rows, key=key)
+    print(f"{'#':>3}  {'sources':>7} {'complete':>8}  {'size':>10}  hash                              name")
+    for i, r in enumerate(rows[:limit], 1):
+        flag = ""
+        st = r.get("status")
+        if st and st != "new": flag = f" [{st}]"
+        if r.get("already_downloaded"): flag += " [already downloaded]"
+        src = r.get("sources") or {}
+        print(f"{i:>3}  {src.get('total',0):>7} {src.get('complete',0):>8}  "
+              f"{hsize(r.get('size_bytes')):>10}  {r.get('hash','')}  {r.get('name','')}{flag}")
+    print(f"({len(rows)} results in total, showing {min(limit, len(rows))})")
+
+
+def results_of(sid):
+    r = call("GET", f"search/{sid}/results?limit=1000000000")
+    return r.get("results", r if isinstance(r, list) else [])
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sp = p.add_subparsers(dest="cmd", required=True)
+    sp.add_parser("status")
+    s = sp.add_parser("search"); s.add_argument("query")
+    s.add_argument("--type", default="global", choices=["global", "local", "kad", "all"])
+    s.add_argument("--file-type", choices=["audio", "video", "picture", "text", "program", "archive", "disc_image"])
+    s.add_argument("--ext"); s.add_argument("--min-size"); s.add_argument("--max-size")
+    s.add_argument("--min-sources", type=int); s.add_argument("--wait", type=int, default=20)
+    s.add_argument("--limit", type=int, default=30); s.add_argument("--sort", default="sources", choices=["sources", "size", "name"])
+    s.add_argument("--json", action="store_true")
+    r = sp.add_parser("results"); r.add_argument("id")
+    r.add_argument("--limit", type=int, default=50); r.add_argument("--sort", default="sources", choices=["sources", "size", "name"])
+    r.add_argument("--json", action="store_true")
+    sp.add_parser("searches")
+    for c in ("stop", "forget", "more"): sp.add_parser(c).add_argument("id")
+    d = sp.add_parser("download"); d.add_argument("hashes", nargs="+"); d.add_argument("--category", type=int, default=0)
+    l = sp.add_parser("link"); l.add_argument("links", nargs="+")
+    dl = sp.add_parser("downloads"); dl.add_argument("--all", action="store_true"); dl.add_argument("--json", action="store_true")
+    for c in ("pause", "resume"): sp.add_parser(c).add_argument("hash")
+    rw = sp.add_parser("raw"); rw.add_argument("method"); rw.add_argument("path"); rw.add_argument("body", nargs="?")
+    a = p.parse_args()
+
+    if a.cmd == "status":
+        out = call("GET", "status")
+        print(json.dumps(out, indent=2, ensure_ascii=False))
+    elif a.cmd == "search":
+        body = {"query": a.query, "type": a.type}
+        if a.file_type: body["file_type"] = a.file_type
+        if a.ext: body["extension"] = a.ext
+        if a.min_sources: body["min_source_count"] = a.min_sources
+        if a.min_size: body["min_size_bytes"] = size_arg(a.min_size)
+        if a.max_size: body["max_size_bytes"] = size_arg(a.max_size)
+        res = call("POST", "search", body)
+        sid = res.get("search_id")
+        print(f"search id={sid}", file=sys.stderr)
+        deadline, rows = time.time() + a.wait, []
+        while time.time() < deadline:
+            time.sleep(3)
+            rows = results_of(sid)
+            st = next((x for x in call("GET", "search?limit=1000").get("searches", []) if x.get("search_id", x.get("id")) == sid), {})
+            if st.get("state") not in (None, "running") and rows: break
+        if a.json: print(json.dumps({"search_id": sid, "results": rows}, ensure_ascii=False, indent=1))
+        else: print_results(rows, a.limit, a.sort); print(f"search_id={sid}  (run: amule-cli results {sid} to see more)")
+    elif a.cmd == "results":
+        rows = results_of(a.id)
+        if a.json: print(json.dumps(rows, ensure_ascii=False, indent=1))
+        else: print_results(rows, a.limit, a.sort)
+    elif a.cmd == "searches":
+        print(json.dumps(call("GET", "search?limit=1000"), indent=1, ensure_ascii=False))
+    elif a.cmd == "stop": print(call("POST", f"search/{a.id}/stop"))
+    elif a.cmd == "more": print(call("POST", f"search/{a.id}/more"))
+    elif a.cmd == "forget": print(call("DELETE", f"search/{a.id}"))
+    elif a.cmd == "download":
+        for h in a.hashes:
+            try:
+                call("POST", f"search/results/{h}/download", {"category_index": a.category})
+                print(f"OK  {h}")
+            except ApiError as e:
+                print(f"ERR {h}: {e}")
+    elif a.cmd == "link":
+        print(json.dumps(call("POST", "downloads", {"links": a.links}), indent=1, ensure_ascii=False))
+    elif a.cmd == "downloads":
+        out = call("GET", "downloads?limit=1000000000" + ("&status=all" if a.all else ""))
+        rows = out.get("downloads", [])
+        if a.json: print(json.dumps(rows, indent=1, ensure_ascii=False)); return
+        for x in rows:
+            pct = (x.get("progress") or {}).get("percent", 0)
+            src = x.get("sources") or {}
+            print(f"{pct:5.1f}%  {hsize(x.get('size_bytes')):>10}  {x.get('status',''):<10} sources={src.get('total',0)}/{src.get('transferring',0)}  "
+                  f"speed={hsize(x.get('speed_bytes_per_second'))}/s  {x.get('hash','')}  {x.get('name','')}")
+        print(f"({len(rows)} downloads)")
+    elif a.cmd in ("pause", "resume"):
+        print(call("PATCH", f"downloads/{a.hash}", {"action": a.cmd}))
+    elif a.cmd == "raw":
+        print(json.dumps(call(a.method.upper(), a.path, json.loads(a.body) if a.body else None), indent=1, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    try: main()
+    except ApiError as e:
+        print(e, file=sys.stderr); sys.exit(1)

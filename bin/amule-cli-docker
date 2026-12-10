@@ -1,0 +1,20 @@
+#!/bin/sh
+# Runs amule-cli inside a python:3-alpine container, for machines without
+# Python 3.9+. Install it like amule-cli (a symlink named amule-cli somewhere in
+# your PATH); it takes the same arguments.
+#
+# Optional variables:
+#   AMULE_CLI_IMAGE             Python image to use (default python:3-alpine)
+#   AMULE_URL, AMULE_PASSWORD   passed to the container when set
+set -eu
+REPO=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+CFG="$HOME/.config/amule-cli"
+mkdir -p "$CFG"
+chmod 700 "$CFG"
+
+set -- run --rm -i --network host \
+  --user "$(id -u):$(id -g)" -e HOME=/home/app \
+  -v "$REPO:/app:ro" -v "$CFG:/home/app/.config/amule-cli" \
+  ${AMULE_URL:+-e AMULE_URL} ${AMULE_PASSWORD:+-e AMULE_PASSWORD} \
+  "${AMULE_CLI_IMAGE:-python:3-alpine}" /app/bin/amule-cli "$@"
+exec docker "$@"
