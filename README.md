@@ -2,6 +2,12 @@
 
 A Claude Code subagent that searches and downloads files on an aMule instance through its **amuleapi** web UI / REST API (`/api/v1`), plus `amule-cli`, the command-line client the agent uses.
 
+> [!IMPORTANT]
+> **This works with [aMule](https://www.amule.org/), not with the original eMule.**
+> It relies on the **amuleapi** REST API (`/api/v1`) served by recent aMule builds (tested with the [ngosang/docker-amule](https://github.com/ngosang/docker-amule) image, aMule 3.2.0).
+> The original eMule for Windows (and its mods) has a different web interface with no such API; it has **not been tested** and is **not expected to work**.
+> Both programs use the same ed2k and Kad networks, so with aMule you search and download the same files.
+
 ## Contents
 
 ```
@@ -18,7 +24,7 @@ emule-agent/
 
 - **Python 3.9 or later**: `amule-cli` is a Python script. If you cannot or do not want to install it, **Docker** is enough (see [No Python: the client in Docker](#no-python-the-client-in-docker)).
 - [Claude Code](https://claude.com/claude-code).
-- An aMule with the **amuleapi** web UI / API reachable over HTTP (for example the `ngosang/amule` Docker image, port 4711) and its web password.
+- **aMule** (not the original eMule, see above) with the **amuleapi** web UI / API reachable over HTTP, and its web password. **Recommended: the [ngosang/docker-amule](https://github.com/ngosang/docker-amule) Docker image** (`ngosang/amule`, web UI on port 4711), which is what this project is built and tested against.
 
 ### Python
 
@@ -128,7 +134,7 @@ Just ask Claude:
 | Another machine on your network (NAS, server) | `http://NAS_IP:4711` | Port 4711 published and open in its firewall. |
 | Behind a reverse proxy on a subpath | `https://example.com/amule` | The client appends `/api/v1` itself. Use HTTPS if it leaves your network. |
 
-Minimal `docker-compose.yml` example for aMule with the web UI enabled:
+The recommended way to run aMule is the [ngosang/docker-amule](https://github.com/ngosang/docker-amule) image; see its README for every option. Minimal `docker-compose.yml` example with the web UI enabled:
 
 ```yaml
 services:
@@ -220,6 +226,11 @@ rm ~/.local/bin/amule-cli ~/.claude/agents/emule.md
 rm -r ~/.config/amule-cli          # session cookie (and .env, if you put it there)
 docker image rm python:3-alpine    # only if you used amule-cli-docker
 ```
+
+## Acknowledgements
+
+- [**ngosang/docker-amule**](https://github.com/ngosang/docker-amule) by [@ngosang](https://github.com/ngosang): the aMule Docker image this project is built and tested against, which serves the amuleapi web UI / REST API that `amule-cli` talks to. Thanks!
+- [**aMule**](https://github.com/amule-org/amule) and its contributors, for the client itself.
 
 ## License
 

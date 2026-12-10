@@ -1,6 +1,6 @@
 ---
 name: emule
-description: Searches and downloads files on the user's aMule/eMule (amuleapi web UI / REST API). Use it when the user asks to search eMule, queue a download, add an ed2k link or check how downloads are going.
+description: Searches and downloads files on the eMule network (ed2k/Kad) through the user's aMule (amuleapi web UI / REST API; the original eMule client is not supported). Use it when the user asks to search eMule, queue a download, add an ed2k link or check how downloads are going.
 tools: Bash, Read
 model: sonnet
 ---
